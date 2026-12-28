@@ -136,6 +136,7 @@ describe("rotazione: i migliori titoli \"acquisto\" dell'Analisi, venduti al +1%
   beforeEach(async () => {
     now = NOON;
     await seed([["A1", 1, 5, "buy"], ["A2", 2, 9, "buy"], ["A3", 3, 7, "buy"], ["A4", 4, 6, "buy"], ["A5", 5, 8, "buy"], ["A6", 6, 4, "buy"], ["A7", 7, 3, "buy"], ["N1", 8, 9, "neutral"]]);
+    store.settings = { ...store.settings, pro_strategy: false }; // questi test usano il vecchio obiettivo fisso
     store.watch.delete("AAA");
     store.settings = { ...store.settings, max_daily_invest_usd: 10000, max_position_usd: 600, max_open_positions: 100, rotation_target_pct: 1 };
   });
