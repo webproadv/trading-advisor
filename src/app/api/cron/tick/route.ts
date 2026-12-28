@@ -1,6 +1,6 @@
 import { after } from "next/server";
 import { makeDeps } from "@/lib/deps";
-import { tick } from "@/lib/engine";
+import { tick, alertIfEtoroAuth } from "@/lib/engine";
 import { safeEqual } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +14,7 @@ export async function POST(req: Request) {
   const deps = makeDeps();
   after(async () => {
     try { await tick(deps); }
-    catch (e) { await deps.store.logEvent("tick_fatal", { error: (e as Error).message }).catch(() => undefined); }
+    catch (e) { await deps.store.logEvent("tick_fatal", { error: (e as Error).message }).catch(() => undefined); await alertIfEtoroAuth(deps, e).catch(() => undefined); }
   });
   return Response.json({ ok: true }, { status: 202 });
 }

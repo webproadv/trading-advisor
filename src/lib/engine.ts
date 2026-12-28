@@ -39,6 +39,16 @@ async function once(d: Deps, key: string): Promise<boolean> {
   return true;
 }
 
+/** Avvisa su Telegram (max una volta ogni 6 ore) quando eToro rifiuta le credenziali (HTTP 401): senza accesso l'app non vede le posizioni. */
+export async function alertIfEtoroAuth(d: Deps, err: unknown): Promise<void> {
+  const msg = (err as Error)?.message ?? String(err);
+  if (!/HTTP 40[13]/.test(msg)) return;
+  const last = await d.store.kvGet<{ ts: string }>("etoro_auth_alert");
+  if (last && d.now().getTime() - new Date(last.ts).getTime() < 6 * 3_600_000) return;
+  await d.store.kvSet("etoro_auth_alert", { ts: d.now().toISOString() });
+  await notify(d, "🔑 eToro rifiuta le credenziali (HTTP 401/403): l'app non puo' leggere ne' chiudere le posizioni. Controlla le chiavi API (ETORO_API_KEY / ETORO_USER_KEY) su Vercel e rinnovale se scadute.");
+}
+
 async function notify(d: Deps, html: string, buttons?: Button[][]) {
   const s = await d.store.getSettings();
   if (!s.alerts_enabled || !d.tg.enabled) return;
@@ -1130,7 +1140,7 @@ export async function tick(d: Deps): Promise<TickResult> {
     if (sess.session === "regular" || eu.session === "regular") {
       const guard = async (name: string, fn: () => Promise<unknown>) => {
         try { const r = await fn(); if (Array.isArray(r) && r.length) did.push(`${name}: ${r.join("; ")}`); }
-        catch (e) { await d.store.logEvent("tick_error", { step: name, error: (e as Error).message }); }
+        catch (e) { await d.store.logEvent("tick_error", { step: name, error: (e as Error).message }); await alertIfEtoroAuth(d, e).catch(() => undefined); }
       };
       let snap: Snapshot | null = null;
       await guard("snapshot", async () => { snap = await snapshot(d); });
