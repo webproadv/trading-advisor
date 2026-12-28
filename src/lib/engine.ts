@@ -4,6 +4,7 @@ import type { EtoroLike } from "./etoro";
 import { clamp, esc, fmtPrice, mapLimit, num, pct, round2, round4, usd } from "./format";
 import { blendConfidence, quantConfidence } from "./confidence";
 import { FRAMES, analyze, favorableBuy, favorableSell, mtfSummary, potentialScore, techPanel, trendState, type Analysis, type Mtf, type Tech, type TrendState } from "./indicators";
+import { evaluateExit, overextended, riskPct, summarizeDay, boundedChange, ruleBasedTuning, TUNE_BOUNDS, type Plan } from "./pro";
 import { MIN_ORDER_USD, exitDecision, sizeBuy, upsidePct } from "./risk";
 import type { Store } from "./store";
 import { parseChatIds, type Button, type TelegramLike } from "./telegram";
@@ -682,6 +683,50 @@ interface OvernightTag { instrumentId: number; symbol: string; day: string; amou
  *  2) soglie di perdita/guadagno (stop-loss);
  *  3) con profitto >= soglia ($) si chiude se il trend e' ribassista (Supertrend, EMA 9/50, indicatori) su 1, 5 e 10 minuti.
  */
+/**
+ * Gestione delle uscite "professionale". Ogni posizione ha un piano (1R da ATR, massimo raggiunto) salvato in kv `pro_plans`.
+ * Uscite: stop a -1R; da +breakeven_r lo stop sale a pareggio; da +target_r trailing dal massimo; a fine seduta chiude le posizioni
+ * aperte oggi dall'autopilot (niente rischio overnight). Le posizioni senza piano ne ricevono uno al primo controllo.
+ */
+export async function proExits(d: Deps, settings: Settings, snap: Snapshot): Promise<string[]> {
+  const now = d.now();
+  const day = romeDay(now);
+  const stored = (await d.store.kvGet<Record<string, Plan>>("pro_plans")) ?? {};
+  const plans: Record<string, Plan> = {};
+  const todays = await d.store.tradesOfDay(day);
+  const done: string[] = [];
+  for (const p of snap.positions) {
+    if (p.bid === null || p.positionId === "tmp") continue;
+    let plan = stored[p.positionId];
+    if (!plan) {
+      const tech = await d.store.kvGet<Tech>(`tech:${p.symbol}`);
+      const auto = todays.some((t) => t.side === "buy" && t.origin === "autopilot" && t.symbol === p.symbol);
+      plan = { positionId: p.positionId, symbol: p.symbol, instrumentId: p.instrumentId, entry: p.openRate, rPct: riskPct(tech?.atrPct, settings.pro_stop_atr), highPct: Math.max(0, (p.bid / p.openRate - 1) * 100), day, auto };
+    }
+    plans[p.positionId] = plan;
+    if (!isRegularFor(p.symbol, now)) continue;
+    const ev = evaluateExit(plan, p.bid, settings);
+    plans[p.positionId] = ev.plan;
+    let why: string | null = ev.exit ? ev.exit.label : null;
+    if (!why && settings.pro_flatten_min > 0 && plan.auto && plan.day === day && !isRegularFor(p.symbol, new Date(now.getTime() + settings.pro_flatten_min * 60_000)))
+      why = `chiusura di fine seduta (${settings.pro_flatten_min} minuti prima della chiusura)`;
+    if (!why) continue;
+    if (!(await once(d, `proexit:${p.positionId}`))) continue;
+    try {
+      const msg = await closeSymbol(d, p.instrumentId, null, "autopilot", why);
+      done.push(msg); delete plans[p.positionId];
+      await d.store.logEvent("auto_exit", { msg, plan: ev.plan });
+      await notify(d, `🤖 Autopilot — ${ev.exit?.reason === "stop_loss" ? "🛑" : "🎯"} ${esc(msg)}`);
+    } catch (e) {
+      await d.store.kvSet(`once:proexit:${p.positionId}`, null); // riprova al controllo successivo
+      await d.store.logEvent("exit_error", { symbol: p.symbol, error: (e as Error).message });
+      await notify(d, `⚠️ Autopilot: chiusura di ${esc(p.symbol)} non riuscita: ${esc((e as Error).message)}`);
+    }
+  }
+  await d.store.kvSet("pro_plans", plans);
+  return done;
+}
+
 export async function guardPositions(d: Deps): Promise<string[]> {
   const settings = await d.store.getSettings();
   if (settings.mode !== "autopilot" || settings.kill_switch) return [];
@@ -715,13 +760,19 @@ export async function guardPositions(d: Deps): Promise<string[]> {
       if (out.length) snap = await snapshot(d);
     }
 
-    // 2) soglie di perdita / guadagno
-    const m = await monitorPositions(d, snap);
-    if (m.length) { out.push(...m); snap = await snapshot(d); }
+    if (settings.pro_strategy) {
+      // 2) strategia professionale: stop 1R su ATR, pareggio, trailing, chiusura a fine seduta
+      const pe = await proExits(d, settings, snap);
+      if (pe.length) { out.push(...pe); snap = await snapshot(d); }
+    } else {
+      // 2) soglie di perdita / guadagno
+      const m = await monitorPositions(d, snap);
+      if (m.length) { out.push(...m); snap = await snapshot(d); }
 
-    // 2b) rotazione: vendita al +N%
-    const rt = await rotationTakeProfit(d, snap);
-    if (rt.length) { out.push(...rt); snap = await snapshot(d); }
+      // 2b) rotazione: vendita al +N%
+      const rt = await rotationTakeProfit(d, snap);
+      if (rt.length) { out.push(...rt); snap = await snapshot(d); }
+    }
 
     // 3) uscita su trend ribassista a 1/5/10 minuti, con profitto minimo
     const minProfit = settings.trend_exit_min_profit_usd;
@@ -791,6 +842,10 @@ export async function runRotation(d: Deps): Promise<string[]> {
       if (settings.rotation_trend_filter) {
         const gate = await entryTrendCheck(d, r.symbol, r.instrument_id, rate.ask);
         if (!gate.ok) { skip(`trend 10/15/30m non rialzista (${gate.why})`); continue; }
+      }
+      if (settings.pro_strategy) {
+        const ob = overextended(r.tech);
+        if (ob) { skip(`titolo gia' tirato: ${ob}`); continue; }
       }
       const k = await fxOf(d, r.symbol);
       const size = sizeBuy({ settings, price: rate.ask * k, cash: snap.cash, investedToday, openCount: snap.positions.length });
@@ -1180,6 +1235,9 @@ export async function tick(d: Deps): Promise<TickResult> {
       break;
     }
 
+    if (settings.pro_strategy && sess.tradingDay && sess.minutes >= 16 * 60 + 10 && sess.minutes < 20 * 60 && (await once(d, `dreview:${sess.day}`))) {
+      try { await dailyReview(d); did.push("revisione giornaliera"); } catch (e) { await d.store.logEvent("daily_review_error", { error: (e as Error).message }); }
+    }
     if (sess.tradingDay && sess.minutes >= 16 * 60 + 15 && sess.minutes < 20 * 60 && (await once(d, `summary:${sess.day}`))) {
       try { await dailySummary(d); did.push("riepilogo"); } catch (e) { await d.store.logEvent("summary_error", { error: (e as Error).message }); }
     }
@@ -1187,6 +1245,58 @@ export async function tick(d: Deps): Promise<TickResult> {
     await d.store.kvSet("tick_lock", { ts: new Date(0).toISOString() });
   }
   return { session: sess.session, did };
+}
+
+// ------------------------------------------------------------------ revisione di fine giornata
+/** Motivi per cui i titoli non sono stati comprati oggi, raggruppati (numeri e simboli tolti). */
+async function skipReasons(d: Deps, day: string): Promise<Array<{ why: string; n: number }>> {
+  const counts = new Map<string, number>();
+  const add = (raw: string) => { const w = raw.replace(/^[A-Z0-9.]+:\s*/, "").replace(/\d+([.,]\d+)?/g, "#").slice(0, 70); counts.set(w, (counts.get(w) ?? 0) + 1); };
+  for (const e of await d.store.recentEvents(600)) {
+    if (romeDay(new Date(e.ts)) !== day) continue;
+    const p = e.payload as { why?: string; skipped?: string[] } | null;
+    if (e.type === "auto_skip" && p?.why) add(p.why);
+    if (e.type === "rotation" && Array.isArray(p?.skipped)) for (const x of p!.skipped!) add(x);
+  }
+  return [...counts.entries()].map(([why, n]) => ({ why, n })).sort((a, b) => b.n - a.n).slice(0, 6);
+}
+
+/**
+ * A fine giornata: risultato contro l'obiettivo, diagnosi (Claude, o regola semplice se non disponibile) e, se attivo, un ritocco
+ * di UN passo ai parametri della strategia entro limiti fissi. Il riepilogo e' salvato in kv `daily_reviews` (ultimi 30 giorni).
+ */
+export async function dailyReview(d: Deps): Promise<string> {
+  const settings = await d.store.getSettings();
+  const day = romeDay(d.now());
+  const sum = summarizeDay(day, await d.store.tradesOfDay(day), settings.daily_goal_usd);
+  const skips = await skipReasons(d, day);
+  const cur = { pro_stop_atr: settings.pro_stop_atr, pro_target_r: settings.pro_target_r, pro_breakeven_r: settings.pro_breakeven_r, pro_trail_r: settings.pro_trail_r, min_confidence: settings.min_confidence };
+  let diagnosis = "", changes: Array<{ key: string; value: number; why: string }> = [];
+  if (d.claude.enabled && d.claude.diagnose) {
+    try { const r = await d.claude.diagnose({ day, summary: sum, skips, params: cur, bounds: TUNE_BOUNDS }); diagnosis = r.diagnosis; changes = r.changes; }
+    catch (e) { await d.store.logEvent("daily_review_error", { error: (e as Error).message }); }
+  }
+  if (!diagnosis) {
+    changes = ruleBasedTuning(sum, cur);
+    diagnosis = sum.trades === 0 ? `Nessuna operazione chiusa. Motivi principali: ${skips.slice(0, 3).map((x) => `${x.why} (${x.n})`).join("; ") || "nessun candidato"}.`
+      : `${sum.wins} vincite e ${sum.losses} perdite; uscite per ${Object.entries(sum.byReason).map(([k, v]) => `${k} ${v.n} (${usd(v.pnl)})`).join(", ")}.`;
+  }
+  const applied: string[] = [];
+  if (settings.pro_auto_tune) {
+    const patch: Record<string, number> = {};
+    for (const c of changes.slice(0, 2)) {
+      const b = boundedChange(c.key, (cur as Record<string, number>)[c.key], c.value);
+      if (b) { patch[b.key] = b.value; applied.push(`${b.key}: ${(cur as Record<string, number>)[b.key]} → ${b.value} (${c.why})`); }
+    }
+    if (Object.keys(patch).length) { await d.store.saveSettings(patch as Partial<Settings>); await d.store.logEvent("settings", { auto_tune: patch }); }
+  }
+  const rec = { ...sum, diagnosis, applied, skips };
+  const hist = (await d.store.kvGet<Array<typeof rec>>("daily_reviews")) ?? [];
+  await d.store.kvSet("daily_reviews", [...hist.filter((x) => x.day !== day), rec].slice(-30));
+  await d.store.logEvent("daily_review", rec);
+  const head = sum.goalReached ? `✅ Obiettivo raggiunto: ${usd(sum.pnlUsd)} su ${usd(sum.goalUsd)}` : `🎯 Obiettivo non raggiunto: ${usd(sum.pnlUsd)} su ${usd(sum.goalUsd)}`;
+  await notify(d, `📒 <b>Revisione ${esc(day)}</b>\n${head}\nChiusure: ${sum.trades} (${sum.wins} in guadagno, ${sum.losses} in perdita), acquisti ${sum.bought}\n${esc(diagnosis)}${applied.length ? `\n🔧 ${applied.map(esc).join("\n🔧 ")}` : ""}`);
+  return head;
 }
 
 // ------------------------------------------------------------------ Telegram

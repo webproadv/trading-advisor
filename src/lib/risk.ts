@@ -67,6 +67,13 @@ export function validateSettings(s: Settings): string[] {
   const mins = (v: string) => Number(v.split(":")[0]) * 60 + Number(v.split(":")[1]);
   if (!hm(s.scan_us_from) || !hm(s.scan_us_to) || !hm(s.scan_eu_from) || !hm(s.scan_eu_to)) e.push("finestre di scansione non valide (HH:MM)");
   else if (mins(s.scan_us_from) > mins(s.scan_us_to) || mins(s.scan_eu_from) > mins(s.scan_eu_to)) e.push("finestre di scansione: l'ora di inizio deve precedere quella di fine");
+  const inr = (v: unknown, a: number, b: number) => typeof v === "number" && Number.isFinite(v) && v >= a && v <= b;
+  if (!inr(s.pro_stop_atr, 0.1, 1.5)) e.push("strategia: moltiplicatore ATR tra 0,1 e 1,5");
+  if (!inr(s.pro_target_r, 0.3, 5)) e.push("strategia: obiettivo tra 0,3 e 5 R");
+  if (!inr(s.pro_breakeven_r, 0.2, 3)) e.push("strategia: pareggio tra 0,2 e 3 R");
+  if (!inr(s.pro_trail_r, 0.1, 3)) e.push("strategia: trailing tra 0,1 e 3 R");
+  if (!inr(s.pro_flatten_min, 0, 120)) e.push("strategia: chiusura a fine seduta tra 0 e 120 minuti");
+  if (!inr(s.daily_goal_usd, 0, 1e6)) e.push("obiettivo giornaliero non valido");
   const okTimes = (a: unknown) => Array.isArray(a) && a.every((t) => typeof t === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(t));
   if (!okTimes(s.scan_times) || !okTimes(s.scan_times_eu)) e.push("orari scansione non validi (HH:MM)");
   return e;

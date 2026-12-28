@@ -31,6 +31,14 @@ export interface Settings {
   scan_eu_to: string;
   scan_times: string[];             // orari "HH:MM" (ora di New York), giorni di borsa USA
   scan_times_eu: string[];          // orari "HH:MM" (ora italiana), giorni di borsa europei
+  pro_strategy: boolean;            // strategia professionale: stop/pareggio/trailing su volatilita' (ATR), chiusura a fine seduta, revisione giornaliera
+  pro_stop_atr: number;             // 1R = questa frazione dell'ATR giornaliero (limitata tra 0,5% e 1,6%)
+  pro_target_r: number;             // a +N R parte il trailing (si lascia correre il guadagno)
+  pro_breakeven_r: number;          // a +N R lo stop sale a pareggio
+  pro_trail_r: number;              // distanza del trailing dal massimo, in R
+  pro_flatten_min: number;          // chiude le posizioni aperte oggi dall'autopilot N minuti prima della chiusura (0 = no)
+  daily_goal_usd: number;           // obiettivo di guadagno giornaliero (USD) usato nella revisione di fine giornata
+  pro_auto_tune: boolean;           // la revisione giornaliera puo' ritoccare di un passo i parametri della strategia, entro limiti fissi
   alerts_enabled: boolean;
   allow_discovery: boolean;         // Claude puo' proporre titoli fuori dalla watchlist
 }
@@ -64,6 +72,14 @@ export const DEFAULT_SETTINGS: Settings = {
   scan_eu_to: "17:30",
   scan_times: ["08:00", "10:00", "14:00"],
   scan_times_eu: ["08:30", "11:00", "15:00"],
+  pro_strategy: true,
+  pro_stop_atr: 0.35,
+  pro_target_r: 1.2,
+  pro_breakeven_r: 0.6,
+  pro_trail_r: 0.5,
+  pro_flatten_min: 15,
+  daily_goal_usd: 50,
+  pro_auto_tune: true,
   alerts_enabled: true,
   allow_discovery: true,
 };

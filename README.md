@@ -98,3 +98,12 @@ Prima di ogni acquisto dell'autopilot (idee e rotazione) Claude esegue, in una s
 
 ## Tauric (notizie e sintesi AI, solo titoli USA)
 Con la variabile `TAURIC_API_KEY` (chiave da tauric.ai/settings/api-keys, solo lato server) la revisione pre-acquisto riceve, per i titoli USA, il digest AI e gli ultimi 5 articoli del titolo (API `GET /v1/securities/{symbol}/digest` e `GET /v1/news`). Cache 30 minuti, circa 2 richieste dati per titolo; piano standard: 3000 crediti dati al giorno. Senza chiave, o per titoli non USA/non coperti, la revisione prosegue senza questi dati; gli errori sono registrati come `tauric_error`.
+
+## Strategia professionale (`pro_strategy`)
+
+Obiettivo: piccoli guadagni ogni giorno su molti titoli, perdite sempre contenute. Nessuna garanzia: il mercato puo' dare giornate in perdita.
+
+- **Uscite su volatilita'** (`src/lib/pro.ts`): 1R = `pro_stop_atr` x ATR giornaliero (tra 0,5% e 1,6%). Stop a -1R; da +`pro_breakeven_r` lo stop sale a pareggio; da +`pro_target_r` parte il trailing a `pro_trail_r` dal massimo (si lascia correre il guadagno). Sostituisce le soglie fisse di perdita/guadagno e il +N% della rotazione.
+- **Fine seduta**: le posizioni aperte oggi dall'autopilot si chiudono `pro_flatten_min` minuti prima della chiusura (niente rischio overnight). Le posizioni manuali non vengono chiuse.
+- **Ingressi**: verdetto "acquisto" dell'Analisi + trend 10/15/30m rialzista + titolo non gia' tirato (RSI/CCI/Williams) + revisione di Claude. Nessun margine minimo di acquisto ne' rapporto guadagno/perdita.
+- **Revisione giornaliera** (`dailyReview`, dopo la chiusura USA): risultato contro `daily_goal_usd`, diagnosi di Claude (o regola semplice), e con `pro_auto_tune` un solo ritocco al giorno ai parametri entro limiti fissi (`TUNE_BOUNDS`). Storico in kv `daily_reviews` e avviso su Telegram.
