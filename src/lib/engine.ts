@@ -646,6 +646,13 @@ async function tauricContext(d: Deps, symbol: string): Promise<TauricContext | n
  * Revisione pre-acquisto (stile desk di trading): rialzista, ribassista e responsabile del rischio in una chiamata a Claude.
  * L'esito e' in cache 30 minuti per titolo. Se la revisione e' attiva ma Claude non e' disponibile, non si compra.
  */
+/** Stop e obiettivo mostrati alla revisione: con la strategia professionale sono quelli reali (1R da ATR, obiettivo in multipli di R). */
+export function reviewRules(settings: Settings, tech: Tech | null): { stopLossPct: number; targetPct: number } {
+  if (!settings.pro_strategy) return { stopLossPct: settings.stop_loss_pct, targetPct: settings.rotation_target_pct };
+  const r = riskPct(tech?.atrPct, settings.pro_stop_atr);
+  return { stopLossPct: Math.round(r * 100) / 100, targetPct: Math.round(r * settings.pro_target_r * 100) / 100 };
+}
+
 export async function entryReview(d: Deps, settings: Settings, symbol: string, id: number, price: number, kind: "swing" | "intraday" | "overnight", snap: Snapshot, trend: string): Promise<{ ok: boolean; why: string }> {
   if (!settings.entry_review || !d.claude.review) return { ok: true, why: "" };
   if (!d.claude.enabled) return { ok: false, why: "revisione non disponibile (Claude non attivo)" };
@@ -661,7 +668,7 @@ export async function entryReview(d: Deps, settings: Settings, symbol: string, i
     const res = await d.claude.review({
       symbol, price, scope: m.group === "EU" ? "EU" : "US", session: "regular", kind,
       data: { analisi: analysis ?? null, tecnico: techRow(tech), timeframe: mtf ? mtfRow(mtf) : null, trend_10_15_30m: trend, notizie_tauric: tauric },
-      rules: { stopLossPct: settings.stop_loss_pct, targetPct: settings.rotation_target_pct, dayPnlUsd: snap.equity !== null && eq0 !== null ? snap.equity - eq0 : null, openPositions: snap.positions.length },
+      rules: { ...reviewRules(settings, tech), dayPnlUsd: snap.equity !== null && eq0 !== null ? snap.equity - eq0 : null, openPositions: snap.positions.length },
     });
     const why = `${res.approve ? "approvato" : "respinto"}: ${res.risk} (rialzista: ${res.bull} | ribassista: ${res.bear})`;
     await d.store.kvSet(`review:${symbol}`, { ts: d.now().toISOString(), ok: res.approve, why });
