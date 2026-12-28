@@ -161,3 +161,23 @@ describe("telegram: secondo bot", () => {
     expect(calls.length).toBe(2);
   });
 });
+
+describe("revisione pre-acquisto di Claude", () => {
+  const ctx = { symbol: "AAA", scope: "EU", session: "regular", price: 10, kind: "acquisto", rules: { stopLossPct: 1, targetPct: 0.9, openPositions: 0, dayPnlUsd: null }, data: {} } as never;
+  const reply = (text: string) => new Response(JSON.stringify({ content: [{ type: "text", text }] }), { status: 200 });
+  it("riprova una volta se la prima risposta non e' JSON valido", async () => {
+    const { ClaudeAnalyst } = await import("@/lib/claude");
+    const answers = ['{"bull":"tronco', '{"bull":"a","bear":"b","risk":"c","approve":true,"confidence":71}'];
+    let calls = 0;
+    const a = new ClaudeAnalyst("k", "m", (async () => reply(answers[calls++])) as never);
+    const r = await a.review(ctx);
+    expect(calls).toBe(2);
+    expect(r.approve).toBe(true);
+    expect(r.confidence).toBe(71);
+  });
+  it("fallisce se anche il secondo tentativo non e' JSON", async () => {
+    const { ClaudeAnalyst } = await import("@/lib/claude");
+    const a = new ClaudeAnalyst("k", "m", (async () => reply("niente json")) as never);
+    await expect(a.review(ctx)).rejects.toThrow(/non in formato JSON/);
+  });
+});
